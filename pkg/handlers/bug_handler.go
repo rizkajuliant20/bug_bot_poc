@@ -423,12 +423,12 @@ func (h *BugHandler) CreateIssueTicket(issueIndex int, issueData *IssueData) (st
 		MediaFiles:     mediaFiles,
 		// Jago-specific fields
 		CreatedBy:    issueData.Reporter,
-		Assignee:     "",                 // Will be set manually in Notion
-		Environment:  "Production",       // Default to Production
-		Reproducible: true,               // Default to true
-		Impact:       diagnosis.Severity, // Map from severity
-		Urgency:      diagnosis.Severity, // Map from severity
-		DueDate:      time.Time{},        // Empty for now
+		Assignee:     "",
+		Environments: diagnosis.Environments,
+		Reproducible: true,
+		Impact:       diagnosis.Severity,
+		Urgency:      diagnosis.Severity,
+		DueDate:      time.Time{},
 	}, h.slackService)
 
 	if err != nil {
@@ -478,38 +478,18 @@ func (h *BugHandler) sendMultiIssueSelection(channel, threadTS string, analysis 
 	}
 
 	// Create buttons for each issue
-	var buttons []slack.BlockElement
+	var issueButtons []slack.BlockElement
 	for i := range analysis.Issues {
 		buttonValue := fmt.Sprintf("create_issue_%d", i)
-		buttons = append(buttons, slack.NewButtonBlockElement(
+		issueButtons = append(issueButtons, slack.NewButtonBlockElement(
 			buttonValue,
 			buttonValue,
 			&slack.TextBlockObject{
 				Type: slack.PlainTextType,
-				Text: fmt.Sprintf("✅ Create Issue %d", i+1),
+				Text: fmt.Sprintf("✅ Issue %d", i+1),
 			},
 		).WithStyle(slack.StylePrimary))
 	}
-
-	// Add "Create All" button
-	buttons = append(buttons, slack.NewButtonBlockElement(
-		"create_all_issues",
-		"create_all_issues",
-		&slack.TextBlockObject{
-			Type: slack.PlainTextType,
-			Text: "✅ Create All Issues",
-		},
-	).WithStyle(slack.StylePrimary))
-
-	// Add "Cancel" button
-	buttons = append(buttons, slack.NewButtonBlockElement(
-		"cancel_issues",
-		"cancel_issues",
-		&slack.TextBlockObject{
-			Type: slack.PlainTextType,
-			Text: "❌ Cancel",
-		},
-	).WithStyle(slack.StyleDanger))
 
 	blocks := []slack.Block{
 		slack.NewSectionBlock(
@@ -528,11 +508,40 @@ func (h *BugHandler) sendMultiIssueSelection(channel, threadTS string, analysis 
 			nil,
 			nil,
 		),
-		slack.NewActionBlock(
-			"multi_issue_actions",
-			buttons...,
-		),
 	}
+
+	// Slack Action Block max 5 elements — chunk issue buttons into rows of 5
+	for i := 0; i < len(issueButtons); i += 5 {
+		end := i + 5
+		if end > len(issueButtons) {
+			end = len(issueButtons)
+		}
+		blocks = append(blocks, slack.NewActionBlock(
+			fmt.Sprintf("multi_issue_actions_%d", i/5),
+			issueButtons[i:end]...,
+		))
+	}
+
+	// Create All + Cancel in a separate block
+	blocks = append(blocks, slack.NewActionBlock(
+		"multi_issue_actions_ctrl",
+		slack.NewButtonBlockElement(
+			"create_all_issues",
+			"create_all_issues",
+			&slack.TextBlockObject{
+				Type: slack.PlainTextType,
+				Text: "✅ Create All",
+			},
+		).WithStyle(slack.StylePrimary),
+		slack.NewButtonBlockElement(
+			"cancel_issues",
+			"cancel_issues",
+			&slack.TextBlockObject{
+				Type: slack.PlainTextType,
+				Text: "❌ Cancel",
+			},
+		).WithStyle(slack.StyleDanger),
+	))
 
 	messageTS := h.slackService.SendThreadReply(channel, threadTS, "Multiple issues detected", blocks)
 	return messageTS
@@ -770,10 +779,20 @@ func (h *BugHandler) sendConfirmationMessage(channel, threadTS, confirmationID, 
 		tagsStr = strings.Join(diagnosis.Tags, ", ")
 	}
 
+	envStr := "Production"
+	if len(diagnosis.Environments) > 0 {
+		envStr = strings.Join(diagnosis.Environments, ", ")
+	}
+
+	headerText := "🔍 Bug Analysis Complete"
+	if diagnosis.TicketType == "improvement" {
+		headerText = "✨ Improvement Analysis Complete"
+	}
+
 	blocks := []slack.Block{
 		slack.NewHeaderBlock(&slack.TextBlockObject{
 			Type: slack.PlainTextType,
-			Text: "🔍 Bug Analysis Complete",
+			Text: headerText,
 		}),
 		slack.NewSectionBlock(
 			&slack.TextBlockObject{
@@ -787,8 +806,17 @@ func (h *BugHandler) sendConfirmationMessage(channel, threadTS, confirmationID, 
 		slack.NewSectionBlock(
 			nil,
 			[]*slack.TextBlockObject{
+				{Type: slack.MarkdownType, Text: fmt.Sprintf("*Type:*\n%s", strings.Title(diagnosis.TicketType))},
 				{Type: slack.MarkdownType, Text: fmt.Sprintf("*Priority:*\n%s", diagnosis.Priority)},
+				{Type: slack.MarkdownType, Text: fmt.Sprintf("*Severity:*\n%s", diagnosis.BugSeverity)},
+			},
+			nil,
+		),
+		slack.NewSectionBlock(
+			nil,
+			[]*slack.TextBlockObject{
 				{Type: slack.MarkdownType, Text: fmt.Sprintf("*Team:*\n%s", diagnosis.Team)},
+				{Type: slack.MarkdownType, Text: fmt.Sprintf("*Environment:*\n%s", envStr)},
 			},
 			nil,
 		),

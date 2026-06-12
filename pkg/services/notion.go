@@ -41,7 +41,7 @@ type BugTicketData struct {
 	// Jago-specific fields
 	CreatedBy    string
 	Assignee     string
-	Environment  string
+	Environments []string
 	Reproducible bool
 	Impact       string
 	Urgency      string
@@ -141,6 +141,14 @@ func (s *NotionService) CreateBugTicket(data *BugTicketData, slackService *Slack
 			Select: notionapi.Option{Name: data.Diagnosis.Team},
 		}
 
+		// Severity - select: Critical, Major, Minor, Trivial
+		if data.Diagnosis.BugSeverity != "" {
+			properties["Severity"] = notionapi.SelectProperty{
+				Type:   notionapi.PropertyTypeSelect,
+				Select: notionapi.Option{Name: data.Diagnosis.BugSeverity},
+			}
+		}
+
 		// Platform multi-select
 		if len(data.Diagnosis.Platform) > 0 {
 			var platformOptions []notionapi.Option
@@ -163,6 +171,18 @@ func (s *NotionService) CreateBugTicket(data *BugTicketData, slackService *Slack
 				Type:        notionapi.PropertyTypeMultiSelect,
 				MultiSelect: tagOptions,
 			}
+		}
+	}
+
+	// Environment - multi-select: Production, Staging, Integration
+	if len(data.Environments) > 0 {
+		var envOptions []notionapi.Option
+		for _, env := range data.Environments {
+			envOptions = append(envOptions, notionapi.Option{Name: env})
+		}
+		properties["Environment"] = notionapi.MultiSelectProperty{
+			Type:        notionapi.PropertyTypeMultiSelect,
+			MultiSelect: envOptions,
 		}
 	}
 
