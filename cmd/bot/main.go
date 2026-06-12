@@ -547,7 +547,7 @@ func handleConfirmationButton(callback slack.InteractionCallback, action *slack.
 			MediaFiles:     data.MediaFiles,
 			CreatedBy:      data.Reporter,
 			Assignee:       "",
-			Environment:    "Production",
+			Environments:   data.Diagnosis.Environments,
 			Reproducible:   true,
 			Impact:         data.Diagnosis.Severity,
 			Urgency:        data.Diagnosis.Severity,

@@ -18,10 +18,13 @@ type OpenAIService struct {
 }
 
 type BugDiagnosis struct {
+	TicketType         string   `json:"ticketType"`
 	Severity           string   `json:"severity"`
+	BugSeverity        string   `json:"bugSeverity"`
 	Category           string   `json:"category"`
 	Priority           string   `json:"priority"`
 	Platform           []string `json:"platform"`
+	Environments       []string `json:"environments"`
 	Team               string   `json:"team"`
 	Precondition       string   `json:"precondition"`
 	StepsToReproduce   string   `json:"stepsToReproduce"`
@@ -63,10 +66,13 @@ Thread Discussion:
 
 Provide your analysis in this exact JSON structure with DETAILED, CONTEXT-AWARE information:
 {
+  "ticketType": "bug|improvement",
   "severity": "critical|high|medium|low",
+  "bugSeverity": "Critical|Major|Minor|Trivial",
   "category": "Backend|Frontend|Database|API|UI/UX|Performance|Security|Other",
   "priority": "Low|Medium|High",
   "platform": ["Android", "iOS", "Website", "Backend"],
+  "environments": ["Production", "Staging", "Integration"],
   "team": "Eng|Data|Design|Product",
   "precondition": "DETAILED conditions - include: user state, data state, environment, time/date if relevant",
   "stepsToReproduce": "SPECIFIC numbered steps with actual values/actions - e.g., '1. Customer selects Jago Party on 30 May 2026, 13:30-14:30\n2. Customer tries to book but unable to do so\n3. Customer uninstalls and reinstalls the app'",
@@ -78,11 +84,42 @@ Provide your analysis in this exact JSON structure with DETAILED, CONTEXT-AWARE 
   "tags": ["Bug", "Jago App"]
 }
 
+TICKET TYPE RULES (MUST detect this first before everything else):
+"improvement" if the thread is about:
+- Feature request / new feature ("tolong tambahkan", "bisa ditambahkan", "request fitur", "feature request", "boleh ga ditambah")
+- Enhancement / improvement to existing feature ("improve", "improvement", "enhancement", "tambah fitur", "perlu ditambahkan")
+- New task or suggestion ("suggestion", "saran", "usulan", "task baru", "new feature")
+- UI/UX improvement request without error/crash
+- Performance optimization request without actual bug
+- KEYWORDS: "request", "tolong tambah", "bisa ditambah", "saran", "usulan", "improve", "enhancement", "new feature", "fitur baru"
+
+"bug" if the thread is about:
+- Something broken, not working, crash, error
+- Unexpected behavior
+- Data issue, wrong calculation
+- KEYWORDS: "bug", "error", "crash", "tidak bisa", "gagal", "broken", "tidak jalan", "salah", "tidak muncul", "hilang"
+
+Default to "bug" if unclear.
+
 SEVERITY RULES (Impact Assessment):
 CRITICAL: Crash/force close (reproducible), Data loss/corruption, Security/privacy issue, Payment/checkout/settlement gagal total
 HIGH: Core flow bermasalah (not crash), Banyak user terdampak, Salah hitung yang berdampak transaksi/stock/settlement
 MEDIUM: Flow sekunder rusak, Edge case, Dampak terbatas dengan workaround reasonable
 LOW: Cosmetic/polish, tidak mempengaruhi hasil utama
+
+BUG SEVERITY RULES (Notion severity field - Critical/Major/Minor/Trivial):
+Map from severity above:
+- severity "critical" → bugSeverity "Critical"
+- severity "high" → bugSeverity "Major"
+- severity "medium" → bugSeverity "Minor"
+- severity "low" → bugSeverity "Trivial"
+
+ENVIRONMENT RULES (Where the bug occurs):
+Detect from bug description and thread. Can be multiple.
+- "Production": Default if no environment mentioned, or if user says "production", "live", "prod", "customer reported", "user reports"
+- "Staging": If mentions "staging", "stg", "UAT", "testing environment"
+- "Integration": If mentions "integration", "int", "dev environment", "sandbox"
+- Default to ["Production"] if no environment info available
 
 ROOT CAUSE ANALYSIS (RCA) - CRITICAL RULES:
 AI MUST NOT claim root cause as fact without explicit evidence!
@@ -272,7 +309,12 @@ Use ONLY actual data from the bug report. Be specific with what you know and hon
 		return nil, fmt.Errorf("failed to parse diagnosis: %w", err)
 	}
 
-	// Validate and clean tags - only "Bug" + one app name
+	// Validate ticketType
+	if diagnosis.TicketType != "improvement" {
+		diagnosis.TicketType = "bug"
+	}
+
+	// Validate and clean tags - ticketType label + one app name
 	validAppNames := map[string]bool{
 		"Jago App":     true,
 		"Jagoan App":   true,
@@ -280,7 +322,12 @@ Use ONLY actual data from the bug report. Be specific with what you know and hon
 		"Service":      true,
 	}
 
-	cleanedTags := []string{"Bug"} // Always include Bug
+	typeLabel := "Bug"
+	if diagnosis.TicketType == "improvement" {
+		typeLabel = "Improvement"
+	}
+
+	cleanedTags := []string{typeLabel}
 	for _, tag := range diagnosis.Tags {
 		if validAppNames[tag] {
 			cleanedTags = append(cleanedTags, tag)
@@ -295,11 +342,51 @@ Use ONLY actual data from the bug report. Be specific with what you know and hon
 
 	diagnosis.Tags = cleanedTags
 
+	// Validate bugSeverity - map from severity if not set correctly
+	validBugSeverities := map[string]bool{
+		"Critical": true,
+		"Major":    true,
+		"Minor":    true,
+		"Trivial":  true,
+	}
+	if !validBugSeverities[diagnosis.BugSeverity] {
+		switch strings.ToLower(diagnosis.Severity) {
+		case "critical":
+			diagnosis.BugSeverity = "Critical"
+		case "high":
+			diagnosis.BugSeverity = "Major"
+		case "medium":
+			diagnosis.BugSeverity = "Minor"
+		default:
+			diagnosis.BugSeverity = "Trivial"
+		}
+	}
+
+	// Validate environments - only allow known values, default to Production
+	validEnvs := map[string]bool{
+		"Production":  true,
+		"Staging":     true,
+		"Integration": true,
+	}
+	var cleanedEnvs []string
+	for _, env := range diagnosis.Environments {
+		if validEnvs[env] {
+			cleanedEnvs = append(cleanedEnvs, env)
+		}
+	}
+	if len(cleanedEnvs) == 0 {
+		cleanedEnvs = []string{"Production"}
+	}
+	diagnosis.Environments = cleanedEnvs
+
 	s.logger.Success("Bug diagnosis completed", map[string]interface{}{
-		"duration": duration.Milliseconds(),
-		"severity": diagnosis.Severity,
-		"category": diagnosis.Category,
-		"tags":     diagnosis.Tags,
+		"duration":     duration.Milliseconds(),
+		"ticketType":   diagnosis.TicketType,
+		"severity":     diagnosis.Severity,
+		"bugSeverity":  diagnosis.BugSeverity,
+		"environments": diagnosis.Environments,
+		"category":     diagnosis.Category,
+		"tags":         diagnosis.Tags,
 	})
 
 	return &diagnosis, nil
@@ -407,22 +494,33 @@ func (s *OpenAIService) GenerateBugSummary(bugDescription string, diagnosis *Bug
 		s.logger.Info("Detected app name from text (fallback)", map[string]interface{}{"appName": appName})
 	}
 
-	prompt := fmt.Sprintf(`Create a concise bug ticket title in this exact format:
-[Bug][%s] Brief description of the issue
+	ticketLabel := "Bug"
+	if diagnosis.TicketType == "improvement" {
+		ticketLabel = "Improvement"
+	}
 
-Bug Description: %s
+	prompt := fmt.Sprintf(`Create a concise ticket title in this exact format:
+[%s][%s] Brief description of the issue
+
+Description: %s
 Category: %s
+Ticket Type: %s
 
 CRITICAL RULES:
-1. Extract the EXACT issue from the bug description - DO NOT invent or guess
+1. Extract the EXACT issue/request from the description - DO NOT invent or guess
 2. Use ACTUAL keywords from the description (e.g., if it says "create order", use "create order", NOT "login")
 3. Keep it brief (max 8 words after app name)
-4. Focus on the core technical issue mentioned
+4. Focus on the core issue or improvement requested
 
-Example:
-- If bug says "app loading after create order button" → "App loading after create order button"
-- If bug says "settlement error" → "Settlement error"
-- DO NOT use generic terms like "login" unless explicitly mentioned`, appName, bugDescription, diagnosis.Category)
+Examples for Bug:
+- If bug says "app loading after create order button" → "[Bug][Jago App] App loading after create order button"
+- If bug says "settlement error" → "[Bug][Jagoan App] Settlement error"
+
+Examples for Improvement:
+- If request says "tambah fitur export data" → "[Improvement][Depot Portal] Add export data feature"
+- If request says "improve settlement flow" → "[Improvement][Jagoan App] Improve settlement flow"
+
+DO NOT use generic terms unless explicitly mentioned`, ticketLabel, appName, bugDescription, diagnosis.Category, ticketLabel)
 
 	startTime := time.Now()
 	s.logger.Info("Calling OpenAI API for bug title generation", map[string]interface{}{
@@ -453,7 +551,7 @@ Example:
 	if err != nil {
 		s.logger.Error("Bug title generation failed", err, nil)
 		return &BugSummaryResult{
-			Title:   fmt.Sprintf("[Bug][App] %s", truncate(bugDescription, 50)),
+			Title:   fmt.Sprintf("[%s][App] %s", ticketLabel, truncate(bugDescription, 50)),
 			AppName: detectedAppName,
 		}, nil
 	}
@@ -530,6 +628,7 @@ func truncate(s string, maxLen int) string {
 }
 
 type DetectedIssue struct {
+	TicketType  string   `json:"ticketType"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Severity    string   `json:"severity"`
@@ -592,6 +691,7 @@ Provide your response in this exact JSON format:
   "issueCount": <number of distinct issues found>,
   "issues": [
     {
+      "ticketType": "bug|improvement",
       "title": "Brief title of issue 1",
       "description": "Short description of what the issue is",
       "severity": "critical|high|medium|low",
@@ -609,12 +709,15 @@ IMPORTANT RULES:
 - If multiple SEPARATE issues are mentioned, list all of them
 - Don't split one issue into multiple parts
 - Focus on truly distinct problems
+- ticketType must be exactly: "bug" or "improvement"
+  - "improvement": feature request, enhancement, new task, suggestion, "tolong tambah", "request fitur", "improve"
+  - "bug": error, crash, tidak bisa, gagal, broken, wrong behavior. Default to "bug" if unclear.
 - Severity must be lowercase: "critical", "high", "medium", or "low"
 - Category options: "Backend", "Frontend", "Database", "API", "UI/UX", "Performance", "Security", "Other"
 - Priority must be exactly: "Low", "Medium", or "High" (case-sensitive)
 - Platform options: "Android", "iOS", "Website", "Backend"
 - Team must be exactly: "Eng", "Data", "Design", or "Product"
-- Tags MUST contain EXACTLY 2 items: "Bug" (mandatory) + ONE app name
+- Tags first item must be "Bug" for bugs or "Improvement" for improvements, second item is ONE app name
 - App name options: "Jago App", "Jagoan App", "Depot Portal", or "Service"
 APP DETECTION (2-STEP PROCESS):
 STEP 1 - Initial: "jagoan" → Jagoan App, "jago" → Jago App, "depot" → Depot Portal
@@ -692,7 +795,7 @@ DECISION RULE: Priority = urgency to fix, Severity = impact if happens`, bugDesc
 	}
 
 	// Validate and clean tags for each issue
-	validAppNames := map[string]bool{
+	validAppNamesMulti := map[string]bool{
 		"Jago App":     true,
 		"Jagoan App":   true,
 		"Depot Portal": true,
@@ -700,9 +803,19 @@ DECISION RULE: Priority = urgency to fix, Severity = impact if happens`, bugDesc
 	}
 
 	for i := range analysis.Issues {
-		cleanedTags := []string{"Bug"} // Always include Bug
+		// Validate ticketType per issue
+		if analysis.Issues[i].TicketType != "improvement" {
+			analysis.Issues[i].TicketType = "bug"
+		}
+
+		issuTypeLabel := "Bug"
+		if analysis.Issues[i].TicketType == "improvement" {
+			issuTypeLabel = "Improvement"
+		}
+
+		cleanedTags := []string{issuTypeLabel}
 		for _, tag := range analysis.Issues[i].Tags {
-			if validAppNames[tag] {
+			if validAppNamesMulti[tag] {
 				cleanedTags = append(cleanedTags, tag)
 				break // Only take first valid app name
 			}
